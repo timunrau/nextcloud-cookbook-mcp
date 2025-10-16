@@ -1,0 +1,15 @@
+services:
+  nextcloud-cookbook-mcp:
+    build: .
+    container_name: nextcloud-cookbook-mcp
+    restart: unless-stopped
+    environment:
+      - NEXTCLOUD_URL=${NEXTCLOUD_URL}
+      - NEXTCLOUD_USERNAME=${NEXTCLOUD_USERNAME}
+      - NEXTCLOUD_PASSWORD=${NEXTCLOUD_PASSWORD}
+      - PORT=${PORT:-3000}
+    ports:
+      - "${PORT:-3000}:3000"
+    # If you need to persist any data, add volumes here
+    # volumes:
+    #   - ./data:/app/data
