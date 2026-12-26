@@ -1,235 +1,56 @@
 # Nextcloud Cookbook MCP Server
 
-A Model Context Protocol (MCP) server that provides integration with the Nextcloud Cookbook app API. This server allows AI assistants like Claude to interact with your Nextcloud recipes through a standardized interface.
+This server uses the official MCP TypeScript SDK in stateless Streamable HTTP mode. The MCP endpoint is `POST /mcp` on container port 3000. `GET /health` checks whether the process is serving HTTP.
 
-## Features
+## Private Docker setup
 
-- List and search recipes
-- Get detailed recipe information
-- Create, update, and delete recipes
-- Import recipes from URLs
-- Get recipe images
-- Manage categories and keywords
-- Full Docker support for easy deployment
+1. Ensure the existing private Docker network `hermes_default` is present. The compose service joins this network with no published host port. It is shared with the trusted Hermes and Nextcloud MCP containers.
+2. Inject `NEXTCLOUD_URL`, `NEXTCLOUD_USERNAME`, and `NEXTCLOUD_APP_PASSWORD` into Compose. On this host, pass the existing Unrau OS environment file with `docker compose --env-file /home/tu/docker/unrau-os/.env up -d --build`; Compose forwards only those three configured values to the Cookbook service and maps `NEXTCLOUD_APP_PASSWORD` to `NEXTCLOUD_PASSWORD` inside it. Do not print or copy the secret into this repo.
+3. Keep the service off published host ports and reverse-proxy routes. The MCP endpoint has no separate login, rejects requests with an `Origin` header, and sends no CORS headers. Any container on `hermes_default` that can reach it can act as the configured Nextcloud user, including editing and deleting recipes.
+4. Configure Hermes to use `http://nextcloud-cookbook-mcp:3000/mcp` on the shared network, then verify tool discovery and an authorized read-only call.
 
-## Prerequisites
-
-- Node.js 18 or higher (for local development)
-- Docker and Docker Compose (for containerized deployment)
-- Nextcloud instance with Cookbook app installed
-- Nextcloud app password (recommended) or user password
-
-## Getting a Nextcloud App Password
-
-1. Log into your Nextcloud instance
-2. Go to Settings > Security
-3. Scroll to "Devices & sessions"
-4. Enter a name (e.g., "MCP Server") and click "Create new app password"
-5. Copy the generated password (you won't see it again!)
-
-## Installation
-
-### Option 1: Docker Deployment (Recommended)
-
-1. Clone or download this repository
-2. Copy `.env.example` to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Edit `.env` with your Nextcloud credentials:
-   ```env
-   NEXTCLOUD_URL=https://your-nextcloud-instance.com
-   NEXTCLOUD_USERNAME=your-username
-   NEXTCLOUD_PASSWORD=your-app-password
-   PORT=3000
-   ```
-
-4. Build and run with Docker Compose:
-   ```bash
-   docker-compose up -d
-   ```
-
-5. The server will be available on `stdio` (standard input/output)
-
-### Option 2: Local Development
-
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-2. Copy `.env.example` to `.env` and configure your credentials
-
-3. Build the TypeScript code:
-   ```bash
-   npm run build
-   ```
-
-4. Run the server:
-   ```bash
-   npm start
-   ```
-
-## Configuration
-
-Configure the server using environment variables:
-
-| Variable | Description | Required | Default |
-|----------|-------------|----------|---------|
-| `NEXTCLOUD_URL` | Your Nextcloud instance URL | Yes | - |
-| `NEXTCLOUD_USERNAME` | Your Nextcloud username | Yes | - |
-| `NEXTCLOUD_PASSWORD` | App password or user password | Yes | - |
-| `PORT` | Server port (currently unused for stdio) | No | 3000 |
-
-## Configuring Claude Code
-
-To use this MCP server with Claude Code, add it to your MCP settings:
-
-### For stdio transport:
-
-Add to your Claude Code MCP configuration file:
-
-```json
-{
-  "mcpServers": {
-    "nextcloud-cookbook": {
-      "command": "node",
-      "args": ["/path/to/nextcloud-cookbook-mcp/dist/index.js"],
-      "env": {
-        "NEXTCLOUD_URL": "https://your-nextcloud-instance.com",
-        "NEXTCLOUD_USERNAME": "your-username",
-        "NEXTCLOUD_PASSWORD": "your-app-password"
-      }
-    }
-  }
-}
+```yaml
+mcp_servers:
+  cookbook:
+    url: "http://nextcloud-cookbook-mcp:3000/mcp"
 ```
 
-Or if using Docker:
+## Tools
 
-```json
-{
-  "mcpServers": {
-    "nextcloud-cookbook": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-e", "NEXTCLOUD_URL=https://your-nextcloud-instance.com",
-        "-e", "NEXTCLOUD_USERNAME=your-username",
-        "-e", "NEXTCLOUD_PASSWORD=your-app-password",
-        "nextcloud-cookbook-mcp"
-      ]
-    }
-  }
-}
-```
+| Tool | Behavior |
+| --- | --- |
+| `list_recipes` | Lists recipe summaries. |
+| `search_recipes` | Searches by keyword, tag, or category. |
+| `get_recipe` | Fetches a recipe by positive integer ID. |
+| `create_recipe` | Creates a recipe from supplied fields and returns its new ID. Requires `name`. |
+| `update_recipe` | Updates the supplied fields and returns the recipe ID. Requires `id` and at least one recipe field. |
+| `delete_recipe` | Deletes a recipe by `id` and returns a confirmation. |
+| `get_recipe_image_url` | Builds a credential-free image URL by `id` with `size` set to `full` (default), `thumb`, or `thumb16`. Opening the URL requires access to Nextcloud and authentication. |
+| `import_recipe` | Asks Nextcloud to fetch a recipe page by `url` and returns the imported recipe. The page must provide schema.org recipe metadata. |
+| `list_categories` | Lists recipe categories with recipe counts. |
+| `list_keywords` | Lists recipe keywords with recipe counts. |
+| `get_recipes_by_keyword` | Lists recipe summaries tagged with one `keyword`. |
 
-## Available Tools
+Create and update accept `name`, `description`, `url`, `category`, `keywords`, `recipeYield`, `prepTime`, `cookTime`, `totalTime`, `tools`, `recipeIngredient`, and `recipeInstructions`. `recipeYield` is a positive integer. Time fields are ISO 8601 durations such as `PT30M`. Keywords, tools, ingredients, and instructions are arrays of strings. An empty array clears the corresponding list on update. The optional `url` is stored as source metadata.
 
-The MCP server provides the following tools:
+Updates fetch the current recipe, apply the supplied fields, and submit the result to Cookbook. This server serializes updates and deletions for the same ID. Edits made concurrently through Nextcloud or another MCP server can still race with an update. [Nextcloud Cookbook API](https://nextcloud.github.io/cookbook/dev/api/trunk/index.html)
 
-### Recipe Management
-- `list_recipes` - List all recipes in the cookbook
-- `search_recipes` - Search recipes by keyword, tag, or category
-- `get_recipe` - Get detailed information about a specific recipe
-- `create_recipe` - Create a new recipe
-- `update_recipe` - Update an existing recipe
-- `delete_recipe` - Delete a recipe
-- `import_recipe` - Import a recipe from a URL
+### URL import
 
-### Images
-- `get_recipe_image_url` - Get the URL for a recipe image (full, thumb, or thumb16)
+Import accepts HTTP(S) URLs with a public-looking DNS hostname. It rejects URL credentials, IP literals (including public IPs), single-label hostnames, and common local or reserved suffixes such as `.localhost`, `.local`, and `.internal`. This also excludes recipes hosted on a local network under those names.
 
-### Organization
-- `list_categories` - List all recipe categories with counts
-- `list_keywords` - List all recipe keywords/tags
-- `get_recipes_by_keyword` - Get recipes tagged with a specific keyword
-
-## Example Usage
-
-Once configured with Claude Code, you can interact with your Nextcloud Cookbook using natural language:
-
-```
-User: "Show me all my recipes"
-Claude: [Uses list_recipes tool]
-
-User: "Search for pasta recipes"
-Claude: [Uses search_recipes tool with query "pasta"]
-
-User: "Get the details for recipe ID 42"
-Claude: [Uses get_recipe tool with id 42]
-
-User: "Import this recipe: https://example.com/recipe"
-Claude: [Uses import_recipe tool]
-
-User: "Create a new recipe for chocolate chip cookies"
-Claude: [Uses create_recipe tool with recipe data]
-```
+Nextcloud fetches the page and may fetch its recipe image. The MCP check examines the submitted hostname without resolving DNS or following redirects. A public-looking hostname can resolve to a private address or redirect there. Use trusted recipe URLs and keep Nextcloud's outbound protections enabled for DNS resolution, redirects, and image fetches. The recipe website can see the request from Nextcloud. [Nextcloud Cookbook import documentation](https://nextcloud.github.io/cookbook/user/)
 
 ## Development
 
-### Project Structure
+Use Node.js 22.12 or newer. Tests use the official Streamable HTTP client against the server and a local mock Nextcloud Cookbook API.
 
-```
-nextcloud-cookbook-mcp/
-├── src/
-│   ├── index.ts              # MCP server implementation
-│   └── nextcloud-client.ts   # Nextcloud API client
-├── dist/                     # Compiled JavaScript (generated)
-├── Dockerfile               # Docker container configuration
-├── docker-compose.yml       # Docker Compose setup
-├── package.json            # Node.js dependencies
-├── tsconfig.json          # TypeScript configuration
-└── README.md             # This file
-```
-
-### Building
-
-```bash
+```sh
+npm ci
+npm test
 npm run build
 ```
 
-### Development Mode
+## Attribution and license
 
-```bash
-npm run dev
-```
-
-### Watch Mode (auto-rebuild)
-
-```bash
-npm run watch
-```
-
-## Troubleshooting
-
-### Authentication Errors
-- Verify your Nextcloud URL is correct (include https://)
-- Ensure you're using an app password, not your regular password
-- Check that your username is correct (usually lowercase)
-
-### Connection Errors
-- Verify your Nextcloud instance is accessible
-- Check if the Cookbook app is installed and enabled
-- Ensure there are no firewall rules blocking access
-
-### Docker Issues
-- Make sure Docker is running
-- Check logs with: `docker-compose logs -f`
-- Rebuild the image: `docker-compose build --no-cache`
-
-## API Reference
-
-For detailed Nextcloud Cookbook API documentation, see:
-https://nextcloud.github.io/cookbook/dev/api/0.1.2/index.html
-
-## License
-
-MIT
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues or pull requests.
+Based on the community [code-massel/nextcloud-cookbook-mcp](https://github.com/code-massel/nextcloud-cookbook-mcp) project. Distributed under the [MIT License](LICENSE).

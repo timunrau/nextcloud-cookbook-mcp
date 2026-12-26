@@ -1,150 +1,123 @@
-import axios, { AxiosInstance } from 'axios';
+import axios from 'axios';
+import type { AxiosInstance } from 'axios';
 
-export interface Recipe {
-  id: number;
+interface NewRecipe {
   name: string;
   description?: string;
   url?: string;
-  image?: string;
-  category?: string;
-  keywords?: string[];
+  recipeCategory?: string;
+  keywords?: string;
   recipeYield?: number;
   prepTime?: string;
   cookTime?: string;
   totalTime?: string;
-  nutrition?: any;
-  tools?: string[];
+  tool?: string[];
   recipeIngredient?: string[];
   recipeInstructions?: string[];
-  dateCreated?: string;
-  dateModified?: string;
-}
-
-export interface RecipeStub {
-  recipe_id: number;
-  name: string;
-  keywords: string;
-  dateCreated: string;
-  dateModified: string;
-  imageUrl: string;
-  imagePlaceholderUrl: string;
-}
-
-export interface Category {
-  name: string;
-  recipe_count: number;
 }
 
 export class NextcloudCookbookClient {
-  private client: AxiosInstance;
-  private baseUrl: string;
+  private readonly apiUrl: string;
+  private readonly client: AxiosInstance;
+  private readonly recipeWrites = new Map<number, Promise<unknown>>();
 
   constructor(baseUrl: string, username: string, password: string) {
-    this.baseUrl = baseUrl.replace(/\/$/, ''); // Remove trailing slash
+    const url = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+      throw new Error('Invalid Nextcloud base URL.');
+    }
+
+    this.apiUrl = url.href.replace(/\/+$/, '') + '/apps/cookbook/api/v1';
     this.client = axios.create({
-      baseURL: `${this.baseUrl}/apps/cookbook`,
-      auth: {
-        username,
-        password,
-      },
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
+      baseURL: this.apiUrl,
+      auth: { username, password },
+      headers: { Accept: 'application/json' },
+      timeout: 10_000,
+      maxRedirects: 0,
+      responseType: 'json',
+      transitional: { silentJSONParsing: false },
     });
   }
 
-  /**
-   * Get API version
-   */
-  async getVersion(): Promise<any> {
-    const response = await this.client.get('/api/version');
+  async listRecipes(): Promise<unknown> {
+    const response = await this.client.get('/recipes');
     return response.data;
   }
 
-  /**
-   * List all recipes (returns recipe stubs)
-   */
-  async listRecipes(): Promise<RecipeStub[]> {
-    const response = await this.client.get('/api/v1/recipes');
+  async searchRecipes(query: string): Promise<unknown> {
+    const response = await this.client.get(`/search/${encodeURIComponent(query)}`);
     return response.data;
   }
 
-  /**
-   * Search recipes by query
-   */
-  async searchRecipes(query: string): Promise<RecipeStub[]> {
-    const response = await this.client.get(`/api/v1/search/${encodeURIComponent(query)}`);
+  async getRecipe(id: number): Promise<unknown> {
+    const response = await this.client.get(`/recipes/${id}`);
     return response.data;
   }
 
-  /**
-   * Get recipe details by ID
-   */
-  async getRecipe(id: number): Promise<Recipe> {
-    const response = await this.client.get(`/api/v1/recipes/${id}`);
+  async createRecipe(recipe: NewRecipe): Promise<unknown> {
+    const response = await this.client.post('/recipes', { ...recipe, '@type': 'Recipe' });
     return response.data;
   }
 
-  /**
-   * Create a new recipe
-   */
-  async createRecipe(recipe: Partial<Recipe>): Promise<Recipe> {
-    const response = await this.client.post('/api/v1/recipes', recipe);
-    return response.data;
+  updateRecipe(id: number, changes: Partial<NewRecipe>): Promise<unknown> {
+    return this.writeRecipe(id, async () => {
+      const existing = await this.getRecipe(id);
+      if (!isRecipe(existing)) {
+        throw new Error('Invalid recipe response from Nextcloud.');
+      }
+      // These fields are added by the GET endpoint for display.
+      const { imageUrl, printImage, ...recipe } = existing;
+      // Cookbook versions use the body ID to choose the recipe to update.
+      const response = await this.client.put(`/recipes/${id}`, { ...recipe, ...changes, id });
+      return response.data;
+    });
   }
 
-  /**
-   * Update an existing recipe
-   */
-  async updateRecipe(id: number, recipe: Partial<Recipe>): Promise<Recipe> {
-    const response = await this.client.put(`/api/v1/recipes/${id}`, recipe);
-    return response.data;
+  deleteRecipe(id: number): Promise<string> {
+    return this.writeRecipe(id, async () => {
+      await this.client.delete(`/recipes/${id}`);
+      return `Recipe ${id} deleted successfully.`;
+    });
   }
 
-  /**
-   * Delete a recipe
-   */
-  async deleteRecipe(id: number): Promise<void> {
-    await this.client.delete(`/api/v1/recipes/${id}`);
-  }
-
-  /**
-   * Get recipe image URL
-   */
   getRecipeImageUrl(id: number, size: 'full' | 'thumb' | 'thumb16' = 'full'): string {
-    return `${this.baseUrl}/apps/cookbook/api/v1/recipes/${id}/image?size=${size}`;
+    return `${this.apiUrl}/recipes/${id}/image?size=${size}`;
   }
 
-  /**
-   * Import recipe from URL
-   */
-  async importRecipe(url: string): Promise<Recipe> {
-    const response = await this.client.post('/api/v1/import', { url });
+  async importRecipe(url: string): Promise<unknown> {
+    const response = await this.client.post('/import', { url });
     return response.data;
   }
 
-  /**
-   * List all categories
-   */
-  async listCategories(): Promise<Category[]> {
-    const response = await this.client.get('/api/v1/categories');
+  async listCategories(): Promise<unknown> {
+    const response = await this.client.get('/categories');
     return response.data;
   }
 
-  /**
-   * List all keywords
-   */
-  async listKeywords(): Promise<string[]> {
-    const response = await this.client.get('/api/v1/keywords');
+  async listKeywords(): Promise<unknown> {
+    const response = await this.client.get('/keywords');
     return response.data;
   }
 
-  /**
-   * Get recipes by keyword
-   */
-  async getRecipesByKeyword(keyword: string): Promise<RecipeStub[]> {
-    const response = await this.client.get(`/api/v1/tags/${encodeURIComponent(keyword)}`);
+  async getRecipesByKeyword(keyword: string): Promise<unknown> {
+    const response = await this.client.get(`/tags/${encodeURIComponent(keyword)}`);
     return response.data;
   }
+
+  // Serialize writes to the same recipe through this server's shared client.
+  private async writeRecipe<T>(id: number, write: () => Promise<T>): Promise<T> {
+    const previous = this.recipeWrites.get(id) ?? Promise.resolve();
+    const pending = previous.then(write, write);
+    this.recipeWrites.set(id, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.recipeWrites.get(id) === pending) this.recipeWrites.delete(id);
+    }
+  }
+}
+
+function isRecipe(value: unknown): value is Record<string, unknown> & { name: string } {
+  return typeof value === 'object' && value !== null && 'name' in value
+    && typeof value.name === 'string' && value.name.length > 0;
 }
